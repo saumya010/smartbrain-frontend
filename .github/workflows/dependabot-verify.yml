@@ -1,0 +1,50 @@
+# Verifies Dependabot Security Updates and merges patch/minor ones. Managed by dependency-security/.
+name: Dependabot verify
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  verify:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ hashFiles('.nvmrc') != '' && '.nvmrc' || '' }}
+          node-version: ${{ hashFiles('.nvmrc') == '' && 'lts/*' || '' }}
+
+      - run: npm ci
+
+      - run: npm run build --if-present
+
+      - name: Tests (no worse than base branch)
+        env:
+          CI: true
+          BASE: ${{ github.base_ref }}
+        run: |
+          if npm test --if-present; then exit 0; fi
+          echo "Tests fail on this PR; checking $BASE"
+          git fetch --depth=1 origin "$BASE"
+          git checkout -q FETCH_HEAD
+          npm ci
+          if npm test --if-present; then
+            echo "::error::Tests pass on $BASE but fail on this PR"
+            exit 1
+          fi
+          echo "::warning::Tests also fail on $BASE, so they say nothing about this update"
+
+      - uses: dependabot/fetch-metadata@v2
+        id: meta
+
+      - name: Merge (patch/minor only; majors wait for a human)
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        run: gh pr merge "$PR" --squash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
